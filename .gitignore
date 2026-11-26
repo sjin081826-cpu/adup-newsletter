@@ -1,0 +1,11 @@
+# 편집기 자동 백업
+_editor/_backup/
+
+# 대용량/원본 자료는 올리지 않음
+매체사 프로모션 자료/
+애드업 프로모션 자료/
+*ExportBlock*
+*.zip
+
+# 개인 설정
+.claude/settings.local.json

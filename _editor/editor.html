@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>뉴스레터 편집기</title>
+<style>
+  :root { --bg:#F3F4F6; --bar:#111827; --fg:#F9FAFB; --muted:#9CA3AF; --acc:#2563EB; --warn:#F59E0B; --ok:#10B981; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); font-family:Pretendard,'Malgun Gothic',sans-serif; font-size:13px; }
+  #bar { position:sticky; top:0; z-index:10; background:var(--bar); color:var(--fg); padding:8px 10px; display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+  #bar .grp { display:flex; gap:4px; align-items:center; padding-right:8px; border-right:1px solid #374151; }
+  #bar .grp:last-child { border-right:0; }
+  button, select, input[type=text] { font:inherit; border-radius:6px; border:1px solid #374151; background:#1F2937; color:var(--fg); padding:5px 9px; }
+  button { cursor:pointer; }
+  button:hover { background:#374151; }
+  button.on { background:var(--acc); border-color:var(--acc); }
+  button.primary { background:var(--acc); border-color:var(--acc); font-weight:600; }
+  button:disabled { opacity:.4; cursor:default; }
+  select { max-width:340px; }
+  input[type=text] { width:260px; }
+  input[type=color] { width:30px; height:28px; padding:0; border:1px solid #374151; border-radius:6px; background:#1F2937; }
+  #status { color:var(--muted); margin-left:auto; white-space:nowrap; }
+  #status.dirty { color:var(--warn); }
+  #status.ok { color:var(--ok); }
+  #stage { display:flex; justify-content:center; padding:16px; }
+  #frame { width:100%; max-width:100%; border:0; background:#fff; box-shadow:0 1px 6px rgba(0,0,0,.12); transition:width .2s; }
+  #frame.mobile { width:375px; }
+  #hint { color:var(--muted); font-size:12px; padding:0 10px 6px; background:var(--bar); }
+</style>
+</head>
+<body>
+<div id="bar">
+  <div class="grp">
+    <select id="file" title="편집할 파일"></select>
+    <button id="reload" title="파일 다시 불러오기">↻</button>
+  </div>
+  <div class="grp">
+    <button id="edit" class="on" title="편집 모드 켜기/끄기">편집 ON</button>
+    <button id="view" title="데스크톱/모바일 미리보기">🖥 데스크톱</button>
+  </div>
+  <div class="grp">
+    <button data-cmd="bold" title="굵게 (Ctrl+B)"><b>B</b></button>
+    <button data-cmd="italic" title="기울임 (Ctrl+I)"><i>I</i></button>
+    <button data-cmd="underline" title="밑줄 (Ctrl+U)"><u>U</u></button>
+    <input type="color" id="color" value="#1D4ED8" title="선택한 글자 색">
+    <button data-cmd="undo" title="실행 취소 (Ctrl+Z)">↶</button>
+    <button data-cmd="redo" title="다시 실행 (Ctrl+Y)">↷</button>
+  </div>
+  <div class="grp">
+    <input type="text" id="href" placeholder="링크 안에 커서를 두면 URL이 표시돼요" disabled>
+    <button id="applyHref" disabled>링크 적용</button>
+  </div>
+  <div class="grp">
+    <button id="img" disabled title="클릭한 이미지를 내 PC 이미지로 교체">이미지 교체</button>
+    <input type="file" id="imgFile" accept="image/*" hidden>
+  </div>
+  <div class="grp">
+    <button id="save" class="primary" title="저장 (Ctrl+S)">저장</button>
+  </div>
+  <span id="status">불러오는 중…</span>
+</div>
+<div id="hint">본문 글자를 클릭해 바로 수정 · 이미지는 클릭 후 [이미지 교체] · Ctrl+S 저장 · 저장 시 이전 버전은 _editor/_backup 에 자동 백업 · Claude가 파일을 고치면 자동으로 새로고침돼요</div>
+<div id="stage"><iframe id="frame"></iframe></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const frame = $('#frame'), statusEl = $('#status');
+let srcHasTbody = true, cur = null, mtime = 0, dirty = false, editing = true, selImg = null, selLink = null;
+
+function store(k, v) { try { v === undefined ? (v = localStorage.getItem(k)) : localStorage.setItem(k, v); } catch (e) { v = null; } return v; }
+function setStatus(t, cls) { statusEl.textContent = t; statusEl.className = cls || ''; }
+function markDirty() { if (!dirty) { dirty = true; setStatus('● 저장 안 됨', 'dirty'); } }
+const doc = () => frame.contentDocument;
+
+async function loadFiles() {
+  const files = await (await fetch('/api/files')).json();
+  const sel = $('#file');
+  sel.innerHTML = files.map(f => `<option value="${f.path}">${f.path}</option>`).join('');
+  const want = new URLSearchParams(location.search).get('file') || store('nl-editor-file');
+  if (want && files.some(f => f.path === want)) sel.value = want;
+  openFile(sel.value);
+}
+
+function openFile(path, keepScroll) {
+  if (!path) return;
+  const y = keepScroll && doc() ? doc().scrollingElement.scrollTop : 0;
+  cur = path; mtime = 0; store('nl-editor-file', path);
+  history.replaceState(null, '', '?file=' + encodeURIComponent(path));
+  frame.onload = async () => {
+    const d = doc();
+    try { srcHasTbody = /<tbody/i.test(await (await fetch(frame.src)).text()); } catch (e) { srcHasTbody = true; }
+    d.designMode = editing ? 'on' : 'off';
+    if (d.body) d.body.spellcheck = false;
+    d.addEventListener('input', markDirty);
+    d.addEventListener('click', onFrameClick, true);
+    d.addEventListener('keyup', updateLinkUI);
+    d.addEventListener('mouseup', updateLinkUI);
+    d.addEventListener('keydown', onKey);
+    const st = d.createElement('style'); st.id = '__nl_editor_style__';
+    st.textContent = 'img.__sel{outline:3px solid #2563EB !important;outline-offset:-3px} a{cursor:text}';
+    d.head.appendChild(st);
+    resize(); setTimeout(resize, 300);
+    d.scrollingElement.scrollTop = y;
+    mtime = (await (await fetch('/api/mtime?path=' + encodeURIComponent(path))).json()).mtime;
+    dirty = false; selImg = null; $('#img').disabled = true;
+    setStatus('불러옴 · ' + path.split('/').pop());
+  };
+  frame.src = '/' + path.split('/').map(encodeURIComponent).join('/') + '?t=' + Date.now();
+}
+
+function resize() { const d = doc(); if (d && d.documentElement) frame.style.height = (d.documentElement.scrollHeight + 4) + 'px'; }
+new ResizeObserver(resize).observe(frame);
+
+function onFrameClick(e) {
+  const d = doc();
+  d.querySelectorAll('img.__sel').forEach(i => { i.classList.remove('__sel'); if (!i.className) i.removeAttribute('class'); });
+  selImg = e.target.tagName === 'IMG' ? e.target : null;
+  if (selImg) selImg.classList.add('__sel');
+  $('#img').disabled = !selImg || !editing;
+  if (editing && e.target.closest('a')) e.preventDefault();
+  updateLinkUI();
+}
+
+function updateLinkUI() {
+  const s = doc().getSelection();
+  let n = s && s.anchorNode; if (n && n.nodeType === 3) n = n.parentNode;
+  selLink = (selImg && selImg.closest('a')) || (n && n.closest ? n.closest('a') : null);
+  $('#href').disabled = $('#applyHref').disabled = !selLink || !editing;
+  $('#href').value = selLink ? selLink.getAttribute('href') || '' : '';
+}
+
+$('#applyHref').onclick = () => { if (selLink) { selLink.setAttribute('href', $('#href').value.trim()); markDirty(); setStatus('● 링크 변경됨 (저장 필요)', 'dirty'); } };
+$('#href').onkeydown = e => { if (e.key === 'Enter') $('#applyHref').click(); };
+
+document.querySelectorAll('[data-cmd]').forEach(b => b.onclick = () => { doc().execCommand(b.dataset.cmd); if (!/undo|redo/.test(b.dataset.cmd)) markDirty(); frame.contentWindow.focus(); });
+$('#color').oninput = e => { doc().execCommand('styleWithCSS', false, true); doc().execCommand('foreColor', false, e.target.value); markDirty(); };
+
+$('#img').onclick = () => $('#imgFile').click();
+$('#imgFile').onchange = e => {
+  const f = e.target.files[0]; if (!f || !selImg) return;
+  const r = new FileReader();
+  r.onload = () => { selImg.src = r.result; markDirty(); setStatus('● 이미지 교체됨 (저장 필요)', 'dirty'); resize(); };
+  r.readAsDataURL(f); e.target.value = '';
+};
+
+$('#edit').onclick = () => {
+  editing = !editing; doc().designMode = editing ? 'on' : 'off';
+  $('#edit').textContent = editing ? '편집 ON' : '편집 OFF'; $('#edit').classList.toggle('on', editing);
+  $('#img').disabled = !selImg || !editing; updateLinkUI();
+};
+$('#view').onclick = () => {
+  const m = frame.classList.toggle('mobile');
+  $('#view').textContent = m ? '📱 모바일' : '🖥 데스크톱';
+  setTimeout(resize, 250);
+};
+$('#file').onchange = e => { if (dirty && !confirm('저장하지 않은 변경이 있어요. 다른 파일로 이동할까요?')) { e.target.value = cur; return; } openFile(e.target.value); };
+$('#reload').onclick = () => { if (dirty && !confirm('저장하지 않은 변경을 버리고 다시 불러올까요?')) return; openFile(cur, true); };
+
+function serialize() {
+  const d = doc();
+  const clone = d.documentElement.cloneNode(true);
+  const st = clone.querySelector('#__nl_editor_style__'); if (st) st.remove();
+  clone.querySelectorAll('img.__sel').forEach(i => { i.classList.remove('__sel'); if (!i.className) i.removeAttribute('class'); });
+  const b = clone.querySelector('body'); if (b) b.removeAttribute('spellcheck');
+  // 브라우저가 자동으로 끼워넣는 <tbody> 제거 (원본에 없던 경우만)
+  if (!srcHasTbody) clone.querySelectorAll('tbody').forEach(tb => tb.replaceWith(...tb.childNodes));
+  const dt = d.doctype ? '<!DOCTYPE ' + d.doctype.name + '>\n' : '';
+  return dt + clone.outerHTML + '\n';
+}
+
+async function save() {
+  setStatus('저장 중…');
+  const r = await (await fetch('/api/save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: cur, html: serialize() }) })).json();
+  if (r.ok) { mtime = r.mtime; dirty = false; setStatus('✓ 저장됨 ' + new Date().toLocaleTimeString('ko-KR'), 'ok'); }
+  else setStatus('저장 실패: ' + r.error, 'dirty');
+}
+$('#save').onclick = save;
+function onKey(e) { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); save(); } }
+document.addEventListener('keydown', onKey);
+window.addEventListener('beforeunload', e => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
+
+// 바깥(Claude 등)에서 파일이 바뀌면 자동 새로고침
+setInterval(async () => {
+  if (!cur || !mtime) return;
+  try {
+    const m = (await (await fetch('/api/mtime?path=' + encodeURIComponent(cur))).json()).mtime;
+    if (m && m !== mtime) {
+      if (!dirty) { openFile(cur, true); setStatus('↻ 외부 변경 반영됨', 'ok'); }
+      else setStatus('⚠ 파일이 밖에서 바뀌었어요 — 저장하면 덮어씁니다', 'dirty');
+    }
+  } catch (e) {}
+}, 2000);
+
+loadFiles();
+</script>
+</body>
+</html>
