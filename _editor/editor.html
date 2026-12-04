@@ -108,7 +108,12 @@ function openFile(path, keepScroll) {
   frame.src = '/' + path.split('/').map(encodeURIComponent).join('/') + '?t=' + Date.now();
 }
 
-function resize() { const d = doc(); if (d && d.documentElement) frame.style.height = (d.documentElement.scrollHeight + 4) + 'px'; }
+// 본문(body) 높이 기준으로만 맞춘다. documentElement.scrollHeight는 프레임 높이 자체를 포함해서 계속 커지는 루프가 생김
+function resize() {
+  const d = doc(); if (!d || !d.body) return;
+  const h = Math.ceil(d.body.getBoundingClientRect().height) + 8;
+  if (Math.abs(parseFloat(frame.style.height || 0) - h) > 2) frame.style.height = h + 'px';
+}
 new ResizeObserver(resize).observe(frame);
 
 function onFrameClick(e) {
